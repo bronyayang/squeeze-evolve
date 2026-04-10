@@ -106,12 +106,16 @@ class RoutingOrchestrator:
     def _recomb(self, query: str, candidates: list[str]) -> str:
         return self._recomb_fn(query, candidates, **self._operator_ctx)
 
-    def _apply_chat_template(self, prompt: str) -> str:
-        return self._scoring_tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}],
-            tokenize=False,
-            add_generation_prompt=True,
+    def _apply_chat_template(self, prompt: str) -> tuple[str, int]:
+        """Apply chat template, return (formatted_string, token_count)."""
+        messages = [{"role": "user", "content": prompt}]
+        formatted = self._scoring_tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True,
         )
+        token_ids = self._scoring_tokenizer.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=True,
+        )
+        return formatted, len(token_ids)
 
     def _strip(self, text: str) -> str:
         """Strip think blocks if configured, otherwise return as-is."""
@@ -169,8 +173,7 @@ class RoutingOrchestrator:
                 stripped = self._strip(cand)
                 group = problem.candidate_groups[c_idx]
                 recomb_prompt = self._recomb(problem.orig_prompt, group)
-                formatted = self._apply_chat_template(recomb_prompt)
-                start_idx = len(self._scoring_tokenizer.encode(formatted, add_special_tokens=False))
+                formatted, start_idx = self._apply_chat_template(recomb_prompt)
                 full_texts.append(f"{formatted}{stripped}")
                 starts.append(start_idx)
                 lookup.append((p_idx, c_idx))

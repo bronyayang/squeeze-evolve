@@ -51,13 +51,22 @@ class ModelConfig(BaseModel):
     api_key: str = "EMPTY"
     served_model_name: Optional[str] = None
     tokenizer: Optional[str] = None  # HF repo ID; defaults to name
+    endpoint: Literal["chat", "completions"] = "chat"
     max_tokens: int = 8192
     temperature: float = 1.0
     top_p: float = 1.0
     reasoning_effort: Optional[Literal["none", "minimal", "low", "medium", "high", "xhigh"]] = None
+    seed: Optional[int] = None
     max_concurrency: int = Field(32, ge=1)
-    prompt_logprobs: bool = False
+    prompt_logprobs: int = Field(0, ge=0)
     vllm_extensions: bool = False
+
+    @model_validator(mode="after")
+    def _validate_endpoint(self) -> ModelConfig:
+        if self.endpoint == "completions":
+            if self.tokenizer is None:
+                self.tokenizer = self.name
+        return self
 
 
 class RunConfig(BaseModel):
@@ -100,7 +109,7 @@ def validate_scoring_policy(cfg: RunConfig) -> None:
             raise ValueError("Cross-model confidence scoring requires a scoring model with vllm_extensions enabled.")
         return
 
-    if cfg.models[-1].prompt_logprobs:
+    if cfg.models[-1].prompt_logprobs > 0:
         return
 
     if scoring is None or not scoring.vllm_extensions:

@@ -240,6 +240,86 @@ def test_score_population_uses_group_context_and_chat_template(monkeypatch, tmp_
     assert len(scorer.last_starts) == 1
 
 
+class _FakeTokenizer:
+    def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False):
+        content = messages[0]["content"]
+        return f"<|user|>\n{content}<|end|>\n<|assistant|>\n"
+
+    @classmethod
+    def from_pretrained(cls, name, trust_remote_code=False):
+        return cls()
+
+
+def test_generate_completions_endpoint(monkeypatch) -> None:
+    """When endpoint='completions', uses client.completions.create and applies chat template."""
+    cfg = ModelConfig(name="test-model", base_url="http://localhost:8000/v1", endpoint="completions")
+    retry = RetryConfig(max_retries=1)
+    backend = OpenAIBackend(cfg, retry)
+
+    # Inject fake tokenizer
+    backend._tokenizer = _FakeTokenizer()
+
+    choice = type("Choice", (), {"text": "result"})()
+    response = type("Response", (), {"choices": [choice], "usage": None})()
+    backend.client.completions.create = AsyncMock(return_value=response)
+
+    result = asyncio.run(backend.generate(["hello"]))
+
+    assert result[0].text == "result"
+    backend.client.completions.create.assert_awaited_once()
+    call_kwargs = backend.client.completions.create.await_args.kwargs
+    assert call_kwargs["prompt"] == "<|user|>\nhello<|end|>\n<|assistant|>\n"
+    assert "messages" not in call_kwargs
+
+
+def test_generate_completions_uses_max_tokens(monkeypatch) -> None:
+    """Completions endpoint uses 'max_tokens', not 'max_completion_tokens'."""
+    cfg = ModelConfig(name="test-model", base_url="http://localhost:8000/v1", endpoint="completions", max_tokens=4096)
+    retry = RetryConfig(max_retries=1)
+    backend = OpenAIBackend(cfg, retry)
+    backend._tokenizer = _FakeTokenizer()
+
+    choice = type("Choice", (), {"text": "ok"})()
+    response = type("Response", (), {"choices": [choice], "usage": None})()
+    backend.client.completions.create = AsyncMock(return_value=response)
+
+    asyncio.run(backend.generate(["test"]))
+
+    call_kwargs = backend.client.completions.create.await_args.kwargs
+    assert call_kwargs["max_tokens"] == 4096
+    assert "max_completion_tokens" not in call_kwargs
+
+
+def test_generate_completions_sanitize_retry() -> None:
+    """Sanitization retry path works with completions endpoint."""
+    cfg = ModelConfig(name="gpt-5-mini", base_url="https://api.openai.com/v1", endpoint="completions")
+    retry = RetryConfig(max_retries=1)
+    backend = OpenAIBackend(cfg, retry)
+    backend._tokenizer = _FakeTokenizer()
+
+    class InvalidPromptError(Exception):
+        pass
+
+    good_choice = type("Choice", (), {"text": "ok"})()
+    good_response = type("Response", (), {"choices": [good_choice], "usage": None})()
+
+    backend.client.completions.create = AsyncMock(
+        side_effect=[
+            InvalidPromptError("invalid_prompt: flagged as potentially violating our usage policy"),
+            good_response,
+        ]
+    )
+
+    prompt = "Question\n\\begin{tikzpicture}\nline\n\\end{tikzpicture}\nAnswer"
+    result = asyncio.run(backend.generate([prompt]))
+
+    assert result[0].text == "ok"
+    calls = backend.client.completions.create.await_args_list
+    assert len(calls) == 2
+    assert "\\begin{tikzpicture}" in calls[0].kwargs["prompt"]
+    assert "[diagram omitted]" in calls[1].kwargs["prompt"]
+
+
 def test_generate_retries_invalid_prompt_with_sanitized_prompt() -> None:
     cfg = ModelConfig(name="gpt-5-mini", base_url="https://api.openai.com/v1")
     retry = RetryConfig(max_retries=1)

@@ -42,3 +42,5 @@ server_logs/
 *.log
 .pytest_cache/
 artifacts/
+demo/
+example_run/

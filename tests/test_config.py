@@ -208,6 +208,33 @@ def test_include_path_discovers_configs() -> None:
         assert cfg.routing.k == 1
 
 
+def test_endpoint_defaults_to_chat() -> None:
+    model = ModelConfig(name="test", base_url="http://localhost:8000/v1")
+    assert model.endpoint == "chat"
+
+
+def test_endpoint_completions_accepted() -> None:
+    model = ModelConfig(name="test", base_url="http://localhost:8000/v1", endpoint="completions")
+    assert model.endpoint == "completions"
+    assert model.tokenizer == "test"  # auto-defaulted to name
+
+
+def test_endpoint_completions_with_reasoning_effort() -> None:
+    model = ModelConfig(
+        name="test",
+        base_url="http://localhost:8000/v1",
+        endpoint="completions",
+        reasoning_effort="medium",
+    )
+    assert model.reasoning_effort == "medium"
+    assert model.endpoint == "completions"
+
+
+def test_invalid_endpoint_value() -> None:
+    with pytest.raises(Exception):
+        ModelConfig(name="test", base_url="http://localhost:8000/v1", endpoint="invalid")
+
+
 def test_load_yaml_two_model() -> None:
     cfg = load_run_config("benchmarks/aime25/configs/example.yaml")
     assert cfg.model_count == 2

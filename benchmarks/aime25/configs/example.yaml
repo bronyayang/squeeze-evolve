@@ -7,8 +7,8 @@ run_name: aime25_example
 
 routing:
   k: 4                            # group size
-  population: 8                   # candidates per problem (loop 0)
-  groups: 8                       # groups per problem per loop
+  population: 16                  # candidates per problem (loop 0)
+  groups: 16                      # groups per problem per loop
   loops: 10                       # evolutionary iterations
   confidence_percentiles: [10.0]  # N-1 thresholds for N models
   fitness: confidence             # confidence | diversity
@@ -27,28 +27,33 @@ models:                           # ordered cheapest → most expensive
   - name: /data/mmaheswaran/sqt/hf_models/gpt-oss-20b
     base_url: http://172.27.30.115:8000/v1
     api_key: EMPTY
+    endpoint: completions
     max_tokens: 16384
     temperature: 1.0
     top_p: 1.0
     max_concurrency: 480
     reasoning_effort: medium
+    seed: 1234
 
-  - name: /data/mmaheswaran/sqt/hf_models/gpt-oss-120b
-    base_url: http://172.27.21.55:8000/v1
+  - name: /data/mmaheswaran/sqt/hf_models/gpt-oss-20b
+    base_url: http://172.27.30.115:8000/v1
     api_key: EMPTY
+    endpoint: completions
     max_tokens: 16384
     temperature: 1.0
     top_p: 1.0
     max_concurrency: 480
     reasoning_effort: medium
+    seed: 1234
 
 scoring_model:
   name: /data/mmaheswaran/sqt/hf_models/gpt-oss-20b
   base_url: http://172.27.30.115:8000/v1
   api_key: EMPTY
+  endpoint: completions
   max_tokens: 1
   max_concurrency: 480
-  prompt_logprobs: true
+  prompt_logprobs: 20
   vllm_extensions: true
 
 retry:

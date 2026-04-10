@@ -36,6 +36,7 @@ gcs = [
   "google-cloud-storage>=2.14.0",
 ]
 scoring = [
+  "openai-harmony",
   "transformers>=4.40.0",
 ]
 dev = [

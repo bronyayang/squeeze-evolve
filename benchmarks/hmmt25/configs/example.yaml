@@ -27,23 +27,28 @@ models:                           # ordered cheapest → most expensive
   - name: <cheap_model>
     base_url: http://localhost:8001/v1
     api_key: EMPTY
+    endpoint: completions           # completions | chat
     max_tokens: 16384
     temperature: 1.0
     top_p: 1.0
     max_concurrency: 480
+    seed: 1234
 
   - name: <expensive_model>
     base_url: http://localhost:8000/v1
     api_key: EMPTY
+    endpoint: completions           # completions | chat
     max_tokens: 16384
     temperature: 1.0
     top_p: 1.0
     max_concurrency: 480
+    seed: 1234
 
 scoring_model:
   name: <scoring_model>
   base_url: http://localhost:8001/v1
   api_key: EMPTY
+  endpoint: completions
   max_tokens: 1
   max_concurrency: 480
   prompt_logprobs: true

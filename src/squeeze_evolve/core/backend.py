@@ -110,7 +110,7 @@ class OpenAIBackend:
 
     def __init__(self, cfg: ModelConfig, retry_cfg: RetryConfig):
         self.cfg = cfg
-        self.supports_prompt_logprobs: bool = cfg.prompt_logprobs
+        self.supports_prompt_logprobs: bool = cfg.prompt_logprobs > 0
         self.supports_cross_model_confidence: bool = cfg.vllm_extensions
         self.client = AsyncOpenAI(
             base_url=cfg.base_url,
@@ -125,6 +125,7 @@ class OpenAIBackend:
         )
         self._semaphore = asyncio.Semaphore(cfg.max_concurrency)
         self._model_name = cfg.served_model_name or cfg.name
+        self._tokenizer: Any = None
 
     def _server_root(self) -> str:
         base_url = self.cfg.base_url.rstrip("/")
@@ -148,6 +149,42 @@ class OpenAIBackend:
         with urlopen(request) as response:  # noqa: S310
             return json.load(response)
 
+    def _get_tokenizer(self) -> Any:
+        if self._tokenizer is None:
+            from transformers import AutoTokenizer
+            tok_name = self.cfg.tokenizer or self.cfg.name
+            self._tokenizer = AutoTokenizer.from_pretrained(tok_name, trust_remote_code=True)
+        return self._tokenizer
+
+    def _apply_chat_template(self, prompt: str) -> str:
+        tokenizer = self._get_tokenizer()
+        if self.cfg.reasoning_effort is not None:
+            from openai_harmony import (
+                Conversation, HarmonyEncodingName, Message,
+                ReasoningEffort, Role, SystemContent,
+                load_harmony_encoding,
+            )
+            effort_map = {
+                "low": ReasoningEffort.LOW,
+                "medium": ReasoningEffort.MEDIUM,
+                "high": ReasoningEffort.HIGH,
+            }
+            effort = effort_map.get(self.cfg.reasoning_effort)
+            encoding = load_harmony_encoding(HarmonyEncodingName.HARMONY_GPT_OSS)
+            convo = Conversation.from_messages([
+                Message.from_role_and_content(
+                    Role.SYSTEM,
+                    SystemContent.new().with_reasoning_effort(effort),
+                ),
+                Message.from_role_and_content(Role.USER, prompt),
+            ])
+            prefill_ids = encoding.render_conversation_for_completion(convo, Role.ASSISTANT)
+            return tokenizer.decode(prefill_ids)
+        messages = [{"role": "user", "content": prompt}]
+        return tokenizer.apply_chat_template(
+            messages, tokenize=False, add_generation_prompt=True,
+        )
+
     def _chat_completion_kwargs(self, prompt: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self._model_name,
@@ -158,19 +195,43 @@ class OpenAIBackend:
         }
         if self.cfg.reasoning_effort is not None:
             kwargs["reasoning_effort"] = self.cfg.reasoning_effort
+        if self.cfg.seed is not None:
+            kwargs["seed"] = self.cfg.seed
         return kwargs
+
+    def _completion_kwargs(self, prompt: str) -> dict[str, Any]:
+        formatted = self._apply_chat_template(prompt)
+        kwargs: dict[str, Any] = {
+            "model": self._model_name,
+            "prompt": formatted,
+            "temperature": self.cfg.temperature,
+            "top_p": self.cfg.top_p,
+            "max_tokens": self.cfg.max_tokens,
+        }
+        if self.cfg.seed is not None:
+            kwargs["seed"] = self.cfg.seed
+        return kwargs
+
+    async def _make_call(self, prompt: str) -> GenerationResponse:
+        if self.cfg.endpoint == "completions":
+            resp = await self.client.completions.create(**self._completion_kwargs(prompt))
+            choice = resp.choices[0]
+            text = choice.text or ""
+        else:
+            resp = await self.client.chat.completions.create(**self._chat_completion_kwargs(prompt))
+            choice = resp.choices[0]
+            text = choice.message.content or ""
+        usage = getattr(resp, "usage", None)
+        return GenerationResponse(
+            text=text,
+            prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
+            completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
+        )
 
     async def _one(self, prompt: str) -> GenerationResponse:
         async def call() -> GenerationResponse:
             async with self._semaphore:
-                resp = await self.client.chat.completions.create(**self._chat_completion_kwargs(prompt))
-            choice = resp.choices[0]
-            usage = getattr(resp, "usage", None)
-            return GenerationResponse(
-                text=(choice.message.content or ""),
-                prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
-                completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
-            )
+                return await self._make_call(prompt)
         try:
             return await run_with_retry(call, self.retry_policy)
         except Exception as exc:  # noqa: BLE001
@@ -184,16 +245,7 @@ class OpenAIBackend:
 
                 async def retry_call() -> GenerationResponse:
                     async with self._semaphore:
-                        resp = await self.client.chat.completions.create(
-                            **self._chat_completion_kwargs(sanitized_prompt)
-                        )
-                    choice = resp.choices[0]
-                    usage = getattr(resp, "usage", None)
-                    return GenerationResponse(
-                        text=(choice.message.content or ""),
-                        prompt_tokens=getattr(usage, "prompt_tokens", 0) if usage else 0,
-                        completion_tokens=getattr(usage, "completion_tokens", 0) if usage else 0,
-                    )
+                        return await self._make_call(sanitized_prompt)
 
                 return await run_with_retry(retry_call, self.retry_policy)
             raise
@@ -233,7 +285,7 @@ class OpenAIBackend:
         async def _one_confidence(text: str, start_idx: int) -> Optional[float]:
             async def call() -> Optional[float]:
                 async with self._semaphore:
-                    extra_body: dict = {"prompt_logprobs": 5}
+                    extra_body: dict = {"prompt_logprobs": self.cfg.prompt_logprobs}
                     if self.cfg.vllm_extensions:
                         extra_body.update({
                             "prompt_confidence_only": True,
